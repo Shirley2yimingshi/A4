@@ -1,20 +1,20 @@
 import streamlit as st
 import numpy as np
 import matplotlib.pyplot as plt
-import pandas as pd
 import torchvision
 import torchvision.transforms as T
 
 # ==============================
-# 0. 全局配置与风格
+# 0. Global Settings
 # ==============================
-st.set_page_config(page_title="Vibe ML Lab: CIFAR Edition", layout="wide")
-st.title("🎨 Vibe ML Lab: 从线性回归到卷积模板")
+st.set_page_config(page_title="Vibe ML Lab", layout="wide")
+st.title("🎨 Vibe ML Lab: CIFAR-10 Visual Analytics")
 
-# 辅助函数：加载 CIFAR-10 子集
+# Load CIFAR-10 Subset
 @st.cache_data
 def load_cifar_subset(num_per_class=100):
     transform = T.Compose([T.ToTensor()])
+    # Download might take a moment on first run
     trainset = torchvision.datasets.CIFAR10(root='./data', train=True, download=True, transform=transform)
     
     X, y = [], []
@@ -34,60 +34,62 @@ def load_cifar_subset(num_per_class=100):
 X_raw, y_raw, img_raw, class_names = load_cifar_subset()
 
 # ==============================
-# 1. 核心算法类
+# 1. Improved Linear Classifier
 # ==============================
 class LinearClassifier:
-    """线性分类器（Softmax）"""
     def __init__(self, input_dim=3072, num_classes=10):
-        self.W = np.random.randn(input_dim, num_classes) * 0.001
+        # Improved Init: He Initialization to prevent flat loss curves
+        self.W = np.random.randn(input_dim, num_classes) * np.sqrt(2.0 / input_dim)
 
-    def fit_with_history(self, X, y, lr=1e-6, epochs=50, method='SGD', momentum=0.9):
+    def fit_with_history(self, X, y, lr=1e-3, epochs=100, method='SGD', momentum=0.9):
         losses = []
-        weights_history = []
         v = np.zeros_like(self.W)
         num_train = X.shape[0]
         
         for e in range(epochs):
+            # Numerical stable Softmax
             scores = X @ self.W
-            exp_scores = np.exp(scores - np.max(scores, axis=1, keepdims=True))
+            shift_scores = scores - np.max(scores, axis=1, keepdims=True)
+            exp_scores = np.exp(shift_scores)
             probs = exp_scores / np.sum(exp_scores, axis=1, keepdims=True)
             
+            # Loss calculation
             loss = -np.mean(np.log(probs[range(num_train), y] + 1e-8))
             losses.append(loss)
             
-            dscores = probs
+            # Gradient
+            dscores = probs.copy()
             dscores[range(num_train), y] -= 1
             grad = (X.T @ dscores) / num_train
             
+            # Update
             if method == 'Momentum':
                 v = momentum * v - lr * grad
                 self.W += v
             else: 
                 self.W -= lr * grad
-            
-            weights_history.append(self.W.copy()[0:2, 0]) 
-            
-        return losses, np.array(weights_history)
+                
+        return losses
 
 # ==============================
-# 2. 侧边栏导航
+# 2. Sidebar Navigation
 # ==============================
-menu = st.sidebar.radio("实验室模块", [
-    "1. Least Squares 回归", 
-    "2. KNN 图像检索对比", 
-    "3. 线性分类器模板展示", 
-    "4. 梯度下降算法可视化"
+menu = st.sidebar.radio("Lab Modules", [
+    "1. Least Squares Regression", 
+    "2. KNN Comparison", 
+    "3. Linear Classifier Templates", 
+    "4. Optimization Trajectory"
 ])
 
 # ------------------------------
-# 模块 1: Least Squares Linear Regression
+# Module 1: Least Squares
 # ------------------------------
-if menu == "1. Least Squares 回归":
-    st.header("📉 最小二乘法线性回归")
+if menu == "1. Least Squares Regression":
+    st.header("📉 Least Squares Linear Regression")
     col1, col2 = st.columns([1, 2])
     with col1:
-        noise = st.slider("噪声强度 (Noise)", 0.0, 5.0, 1.5)
-        n_points = st.slider("样本量 (N Points)", 10, 500, 100)
+        noise = st.slider("Noise Level", 0.0, 5.0, 1.5)
+        n_points = st.slider("N Points", 10, 500, 100)
     
     X = np.linspace(0, 10, n_points).reshape(-1, 1)
     y = 2.5 * X + 5 + np.random.randn(n_points, 1) * noise
@@ -97,81 +99,91 @@ if menu == "1. Least Squares 回归":
     
     with col2:
         fig, ax = plt.subplots()
-        ax.scatter(X, y, alpha=0.5, label="Sampled Data")
-        ax.plot(X, X_b @ theta, color='red', linewidth=2, label=f"Fit: y={theta[1][0]:.2f}x+{theta[0][0]:.2f}")
+        ax.scatter(X, y, alpha=0.5, label="Data")
+        ax.plot(X, X_b @ theta, color='red', label=f"Fit: y={theta[1][0]:.2f}x+{theta[0][0]:.2f}")
+        ax.set_title("Linear Regression (Least Squares)")
+        ax.set_xlabel("X"); ax.set_ylabel("y")
         ax.legend()
-        ax.set_title("Least Squares Linear Regression")
         st.pyplot(fig)
 
 # ------------------------------
-# 模块 2: KNN 图像检索与 K 值对比
+# Module 2: KNN
 # ------------------------------
-elif menu == "2. KNN 图像检索对比":
-    st.header("🔍 CIFAR-10 近邻搜索对比")
-    target_idx = st.number_input("输入样本索引 (0-999)", 0, 999, 123)
-    k_values = st.multiselect("选择对比的 K 值", [1, 3, 5, 10, 20], default=[1, 5])
+elif menu == "2. KNN Comparison":
+    st.header("🔍 KNN Visual Search Comparison")
+    target_idx = st.number_input("Target Sample Index (0-999)", 0, 999, 42)
+    k_vals = st.multiselect("Select K values to compare", [1, 3, 5, 10, 20], default=[1, 5])
     
-    query_img = img_raw[target_idx]
-    st.image(query_img, caption=f"Query: {class_names[y_raw[target_idx]]}", width=150)
+    st.image(img_raw[target_idx], caption=f"Query: {class_names[y_raw[target_idx]]}", width=100)
     
-    for k in k_values:
-        st.subheader(f"K = {k}")
+    for k in k_vals:
+        st.subheader(f"Results for K = {k}")
         dists = np.linalg.norm(X_raw - X_raw[target_idx], axis=1)
-        nearest_idx = np.argsort(dists)[1:k+1]
+        nearest = np.argsort(dists)[1:k+1]
         
-        cols = st.columns(k if k < 10 else 10)
-        for i, idx in enumerate(nearest_idx[:10]):
+        cols = st.columns(min(k, 10))
+        for i, idx in enumerate(nearest[:10]):
             with cols[i]:
                 st.image(img_raw[idx], caption=class_names[y_raw[idx]])
 
 # ------------------------------
-# 模块 3: 线性分类器模板展示
+# Module 3: Linear Classifier & Templates
 # ------------------------------
-elif menu == "3. 线性分类器模板展示":
-    st.header("🖼️ 线性分类器学到的“模板”")
-    st.markdown("""
-    **为什么看起来是糊的？**  
-    线性模型无法提取局部特征（如眼睛、轮廓）。它被迫将训练集中同一类别所有图片的像素**叠加平均**。  
-    例如：“马”的模板实际上是所有朝左的马和朝右的马叠加在一起，最终形成了一个双头马的模糊斑块。这就是浅层网络的能力极限！
-    """)
+elif menu == "3. Linear Classifier Templates":
+    st.header("🖼️ Training Visualization & Weights")
     
-    lr_c = st.select_slider("学习率 (Learning Rate)", options=[1e-7, 1e-6, 1e-5])
+    col_opt1, col_opt2 = st.columns(2)
+    with col_opt1:
+        # Increased LR range to ensure the curve isn't a flat line
+        lr = st.select_slider("Learning Rate", options=[1e-4, 5e-4, 1e-3, 5e-3, 1e-2])
+    with col_opt2:
+        opt_method = st.selectbox("Optimizer", ["SGD", "Momentum"])
     
-    if st.button("开始训练并提取模板 (Train & Extract)"):
+    if st.button("Start Training"):
         model = LinearClassifier()
-        with st.spinner("模型正在训练..."):
-            losses, _ = model.fit_with_history(X_raw/255.0, y_raw, lr=lr_c, epochs=200)
+        with st.spinner("Training on CIFAR-10..."):
+            # Normalize to [0, 1]
+            loss_hist = model.fit_with_history(X_raw/255.0, y_raw, lr=lr, epochs=200, method=opt_method)
         
-        st.line_chart(losses)
-        st.subheader("可视化权重矩阵 W (Reshaped to 32x32x3)")
+        # Plot Loss Curve
+        fig_loss, ax_loss = plt.subplots(figsize=(8, 3))
+        ax_loss.plot(loss_hist, color='#1f77b4', linewidth=2)
+        ax_loss.set_title("Training Loss Curve (Cross Entropy)")
+        ax_loss.set_xlabel("Epochs"); ax_loss.set_ylabel("Loss")
+        ax_loss.grid(True, alpha=0.3)
+        st.pyplot(fig_loss)
+        
+        st.subheader("Learned Class Templates (Weights Visualization)")
+        st.info("Note: These 'blurry' images represent the global template for each class.")
         
         cols = st.columns(5)
         for i in range(10):
             with cols[i % 5]:
-                # 提取权重并归一化
+                # Reshape and Normalize Weights for display
                 w_img = model.W[:, i].reshape(32, 32, 3)
                 w_min, w_max = np.min(w_img), np.max(w_img)
                 w_img = (w_img - w_min) / (w_max - w_min)
                 
-                # 使用 matplotlib 的 nearest 渲染，保证像素清晰边缘不模糊
-                fig, ax = plt.subplots(figsize=(2, 2))
-                ax.imshow(w_img, interpolation='nearest')
-                ax.axis('off')
-                ax.set_title(class_names[i].upper())
-                st.pyplot(fig)
+                fig_w, ax_w = plt.subplots()
+                # 'nearest' interpolation ensures sharp pixels
+                ax_w.imshow(w_img, interpolation='nearest')
+                ax_w.axis('off')
+                ax_w.set_title(class_names[i].upper())
+                st.pyplot(fig_w)
 
 # ------------------------------
-# 模块 4: SGD vs Momentum 轨迹对比
+# Module 4: Optimization
 # ------------------------------
-elif menu == "4. 梯度下降算法可视化":
-    st.header("🚀 SGD vs Momentum 优化轨迹对比")
+elif menu == "4. Optimization Trajectory":
+    st.header("🚀 SGD vs Momentum Trajectory")
     
-    col_p1, col_p2 = st.columns(2)
-    with col_p1:
-        lr_opt = st.slider("学习率 (Learning Rate)", 0.001, 0.020, 0.005, format="%.3f")
-    with col_p2:
-        mom_val = st.slider("动量系数 (Momentum)", 0.5, 0.99, 0.9)
+    c1, c2 = st.columns(2)
+    with c1:
+        lr_opt = st.slider("Step Size (LR)", 0.001, 0.02, 0.005, format="%.3f")
+    with c2:
+        mom_opt = st.slider("Momentum Coeff", 0.5, 0.99, 0.9)
 
+    # Himmelblau Function Surface
     x = np.linspace(-5, 5, 100)
     y = np.linspace(-5, 5, 100)
     X, Y = np.meshgrid(x, y)
@@ -184,39 +196,38 @@ elif menu == "4. 梯度下降算法可视化":
 
     start_p = np.array([-4.0, -4.0])
     
-    p_sgd = start_p.copy()
-    path_sgd = [p_sgd.copy()]
-    for _ in range(30):
-        p_sgd -= lr_opt * get_grad(p_sgd)
-        path_sgd.append(p_sgd.copy())
-        
-    p_mom = start_p.copy()
-    path_mom = [p_mom.copy()]
-    v = np.zeros(2)
-    for _ in range(30):
-        v = mom_val * v - lr_opt * get_grad(p_mom)
-        p_mom += v
-        path_mom.append(p_mom.copy())
+    # Path calculation
+    def run_opt(method):
+        p = start_p.copy()
+        path = [p.copy()]
+        v = np.zeros(2)
+        for _ in range(40):
+            grad = get_grad(p)
+            if method == 'Momentum':
+                v = mom_opt * v - lr_opt * grad
+                p += v
+            else:
+                p -= lr_opt * grad
+            path.append(p.copy())
+        return np.array(path)
 
-    path_sgd = np.array(path_sgd)
-    path_mom = np.array(path_mom)
+    path_sgd = run_opt('SGD')
+    path_mom = run_opt('Momentum')
 
-    # 重新设计图表
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig_opt, ax_opt = plt.subplots(figsize=(10, 6))
+    # Using Log color scale for better contrast on the surface
+    levels = np.logspace(0, 3.5, 20)
+    ax_opt.contour(X, Y, Z, levels=levels, cmap='viridis', alpha=0.4)
     
-    # 对数等高线，更好地展现深坑的分布
-    levels = np.logspace(-0.5, 3.5, 25)
-    cp = ax.contour(X, Y, Z, levels=levels, cmap='Blues', alpha=0.6)
+    ax_opt.plot(path_sgd[:,0], path_sgd[:,1], 'r-o', label='SGD Path', markersize=4, linewidth=1.5)
+    ax_opt.plot(path_mom[:,0], path_mom[:,1], 'b-s', label='Momentum Path', markersize=4, linewidth=1.5)
+    ax_opt.plot(start_p[0], start_p[1], 'ko', markersize=10, label='Start Point')
     
-    # 绘制带箭头的轨迹和粗线
-    ax.plot(path_sgd[:,0], path_sgd[:,1], 'r.-', label='SGD Path', linewidth=2.5, markersize=8)
-    ax.plot(path_mom[:,0], path_mom[:,1], 'g.-', label='Momentum Path', linewidth=2.5, markersize=8)
-    ax.plot(start_p[0], start_p[1], 'ko', label='Start Point', markersize=10, zorder=5) # 黑色大圆点表示起点
+    ax_opt.set_title("Optimization Trajectory Comparison")
+    ax_opt.set_xlabel("Parameter 1"); ax_opt.set_ylabel("Parameter 2")
+    ax_opt.legend()
+    st.pyplot(fig_opt)
 
-    ax.legend(loc='upper right', fontsize=12)
-    ax.set_title("Optimization Trajectory on Himmelblau's Function", fontsize=14)
-    ax.set_xlabel("Parameter X")
-    ax.set_ylabel("Parameter Y")
-    ax.grid(True, linestyle='--', alpha=0.5)
-    
-    st.pyplot(fig)
+# Footer
+st.sidebar.markdown("---")
+st.sidebar.caption("Shirley's CV Project | May 2026")
